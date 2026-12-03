@@ -351,6 +351,7 @@ private struct GeneralPane: View {
     @ObservedObject var daemon = Daemon.shared
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @State private var portDraft = String(Settings.shared.port)
 
     var body: some View {
         Form {
@@ -390,8 +391,33 @@ private struct GeneralPane: View {
                         RowLabel(daemon.running ? "Running" : "Stopped", daemon.lastError)
                     }
                 }
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        TextField("47823", text: $portDraft)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 72)
+                            .onSubmit(applyPort)
+                        Button("Apply", action: applyPort)
+                            .disabled(parsedPort == nil || parsedPort == s.port)
+                    }
+                } label: {
+                    RowLabel("Local port", "Default 47823. Change if another app already uses that port.")
+                }
             }
         }
+    }
+
+    private var parsedPort: Int? {
+        guard let p = Int(portDraft.trimmingCharacters(in: .whitespacesAndNewlines)), (1024...65535).contains(p) else { return nil }
+        return p
+    }
+
+    private func applyPort() {
+        guard let p = parsedPort, p != s.port else { return }
+        s.port = p
+        portDraft = String(p)
+        daemon.restart()
     }
 
     private func setLogin(_ on: Bool) {
