@@ -393,17 +393,20 @@ private struct GeneralPane: View {
                 }
                 LabeledContent {
                     HStack(spacing: 6) {
-                        TextField("47823", text: $portDraft)
+                        TextField("", text: $portDraft, prompt: Text("47823"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
-                            .frame(width: 72)
+                            .frame(width: 76)
                             .onSubmit(applyPort)
                         Button("Apply", action: applyPort)
                             .disabled(parsedPort == nil || parsedPort == s.port)
                     }
                 } label: {
-                    RowLabel("Local port", "Default 47823. Change if another app already uses that port.")
+                    RowLabel("Local port", "Default 47823. Reflex picks the next free port automatically if it is in use.")
                 }
+                .onChange(of: s.port) { _, p in portDraft = String(p) }
             }
         }
     }
