@@ -14,6 +14,7 @@ final class Daemon: ObservableObject {
     private var process: Process?
     private var stopping = false
     private var restarts = 0
+    private var portSwitches = 0
     /// REFLEX_PATH (testing a profile): exactly this PATH, e.g. one without herdr.
     private lazy var loginPath: String = ProcessInfo.processInfo.environment["REFLEX_PATH"] ?? Daemon.readLoginPath()
 
@@ -23,6 +24,52 @@ final class Daemon: ObservableObject {
     /// Concise reason shown when a local request to reflexd fails.
     var unreachableReason: String {
         portInUse ? "port \(Settings.shared.port) is already in use (change in Settings → General)" : "reflexd is not answering yet"
+    }
+
+    /// Probe whether `port` can be bound on `host` (`127.0.0.1` or `0.0.0.0`).
+    nonisolated static func canBind(_ port: Int, host: String) -> Bool {
+        guard (1024...65535).contains(port) else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(port).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr(host))
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0
+    }
+
+    /// True when neither loopback (`127.0.0.1`) nor wildcard (`0.0.0.0`) holds `port`.
+    nonisolated static func isPortAvailable(_ port: Int) -> Bool {
+        canBind(port, host: "127.0.0.1") && canBind(port, host: "0.0.0.0")
+    }
+
+    /// Returns `preferred` if available, else the first free port in `preferred+1...preferred+maxOffset`.
+    nonisolated static func pickFreePort(preferred: Int, maxOffset: Int = 100) -> Int? {
+        let start = max(1024, min(65535, preferred))
+        let end = min(65535, start + max(0, maxOffset))
+        for p in start...end where isPortAvailable(p) {
+            return p
+        }
+        return nil
+    }
+
+    private func ensureFreePort() {
+        let current = Settings.shared.port
+        guard !Daemon.isPortAvailable(current) else { return }
+        if let next = Daemon.pickFreePort(preferred: current + 1) {
+            Settings.shared.port = next
+            NSLog("Reflex: port %d is in use; switching reflexd to %d", current, next)
+            Diag.log("port \(current) in use; switched reflexd to \(next)")
+        }
     }
 
     /// Classify a non-zero reflexd exit from the tail of reflexd.log so bind
@@ -169,6 +216,7 @@ final class Daemon: ObservableObject {
         guard process == nil else { return }
         stopping = false
         clearStale()
+        ensureFreePort()
         let p = Process()
         p.executableURL = Daemon.binary
         p.environment = environment()
@@ -203,6 +251,15 @@ final class Daemon: ObservableObject {
         guard !stopping else { return }
         let diag = Daemon.diagnoseExit(status: status, logTail: Daemon.readLogTail(Daemon.logURL),
                                        logPath: Daemon.logURL.path, port: Settings.shared.port)
+        if diag.portInUse, portSwitches < 10, let next = Daemon.pickFreePort(preferred: Settings.shared.port + 1) {
+            let prev = Settings.shared.port
+            portSwitches += 1
+            Settings.shared.port = next
+            NSLog("Reflex: port %d was taken on bind; switching reflexd to %d", prev, next)
+            Diag.log("port \(prev) in use on bind; switched reflexd to \(next)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.start() }
+            return
+        }
         lastError = diag.message
         portInUse = diag.portInUse
         restarts += 1
@@ -224,6 +281,7 @@ final class Daemon: ObservableObject {
         let old = process
         stop()
         restarts = 0
+        portSwitches = 0
         // (One that's stuck may not heed SIGTERM: it would keep the port.)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             if let old, old.isRunning { kill(old.processIdentifier, SIGKILL) }
