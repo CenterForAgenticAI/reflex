@@ -10,6 +10,7 @@ final class Daemon: ObservableObject {
 
     @Published private(set) var running = false
     @Published private(set) var lastError: String?
+    @Published private(set) var portInUse = false
     private var process: Process?
     private var stopping = false
     private var restarts = 0
@@ -18,6 +19,31 @@ final class Daemon: ObservableObject {
 
     var baseURL: URL { URL(string: "http://127.0.0.1:\(Settings.shared.port)")! }
     var token: String { Settings.daemonToken }
+
+    /// Concise reason shown when a local request to reflexd fails.
+    var unreachableReason: String {
+        portInUse ? "port \(Settings.shared.port) is already in use (change in Settings → General)" : "reflexd is not answering yet"
+    }
+
+    /// Classify a non-zero reflexd exit from the tail of reflexd.log so bind
+    /// conflicts surface directly instead of hiding behind generic offline text.
+    nonisolated static func diagnoseExit(status: Int32, logTail: String, logPath: String, port: Int) -> (message: String, portInUse: Bool) {
+        let last = logTail.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        let lower = last.lowercased()
+        if lower.contains("cannot listen on") && (lower.contains("in use") || lower.contains("eaddrinuse")) {
+            return ("Port \(port) is already in use — change the port in Settings → General or stop the other app.", true)
+        }
+        return ("reflexd exited (\(status)); see \(logPath)", false)
+    }
+
+    private static func readLogTail(_ url: URL, maxBytes: UInt64 = 2048) -> String {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        let start = size > maxBytes ? size - maxBytes : 0
+        try? h.seek(toOffset: start)
+        return String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+    }
 
     /// Where bundled resources live: the app's Resources, or REFLEX_DEV_ROOT.
     static var resources: URL {
@@ -164,6 +190,7 @@ final class Daemon: ObservableObject {
             try? String(p.processIdentifier).write(to: Daemon.pidURL, atomically: true, encoding: .utf8)
             process = p
             running = true
+            portInUse = false
             lastError = nil
         } catch {
             lastError = "could not start reflexd: \(error.localizedDescription)"
@@ -174,9 +201,12 @@ final class Daemon: ObservableObject {
         process = nil
         running = false
         guard !stopping else { return }
-        lastError = "reflexd exited (\(status)); see \(Daemon.logURL.path)"
+        let diag = Daemon.diagnoseExit(status: status, logTail: Daemon.readLogTail(Daemon.logURL),
+                                       logPath: Daemon.logURL.path, port: Settings.shared.port)
+        lastError = diag.message
+        portInUse = diag.portInUse
         restarts += 1
-        let delay = min(Double(restarts) * 1.5, 15)
+        let delay = diag.portInUse ? 30.0 : min(Double(restarts) * 1.5, 15)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.start() }
     }
 
