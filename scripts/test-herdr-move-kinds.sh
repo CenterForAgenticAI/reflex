@@ -54,8 +54,8 @@ let grokWithId = AgentInfo(pane: "p4", kind: "grok", session: "g-1", machine: ""
 
 check(m.readiness(agyWithId) == .ready, "same-machine agy with session id must be ready")
 check(m.readiness(agyNoId) == .noSession, "same-machine agy without session id must report noSession, not kind")
-check(m.readiness(agyWithId, to: "good-studio") == .kind, "cross-machine agy stays gated on crossMachineKinds")
-check(m.readiness(claudeWithId, to: "good-studio") == .ready, "cross-machine claude remains ready")
+check(m.readiness(agyWithId, to: "studio-mac") == .kind, "cross-machine agy stays gated on crossMachineKinds")
+check(m.readiness(claudeWithId, to: "studio-mac") == .ready, "cross-machine claude remains ready")
 check(m.readiness(grokWithId) == .kind, "unsupported kind still reports .kind")
 print("PASS herdr-move agy resume")
 """)
